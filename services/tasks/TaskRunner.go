@@ -8,9 +8,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/semaphoreui/semaphore/db_lib"
+	"github.com/semaphoreui/semaphore/pkg/certbroker"
 	"github.com/semaphoreui/semaphore/pkg/jwt"
 	"github.com/semaphoreui/semaphore/pkg/tz"
 	"github.com/semaphoreui/semaphore/pro_interfaces"
@@ -85,6 +87,9 @@ type TaskRunner struct {
 	// reconciler uses it to tell a task it is actively dispatching from a stale
 	// "starting" task whose dispatch goroutine died with a previous process.
 	dispatching atomic.Bool
+
+	approvalMu         sync.RWMutex
+	certBrokerApproval *certbroker.ApprovalInfo
 }
 
 // isDispatching reports whether this process has a live goroutine
@@ -113,6 +118,43 @@ func (t *TaskRunner) AddStatusListener(l task_logger.StatusListener) {
 
 func (t *TaskRunner) AddLogListener(l task_logger.LogListener) {
 	t.logListeners = append(t.logListeners, l)
+}
+
+// SetCertBrokerApproval records the latest cert-broker approval state for the task
+// and broadcasts it to subscribed WebSocket clients. Non-pending states clear the
+// stored pending approval so late-opening clients do not see stale prompts.
+func (t *TaskRunner) SetCertBrokerApproval(info *certbroker.ApprovalInfo) {
+	t.approvalMu.Lock()
+	if info != nil && info.Status == "pending" {
+		copied := *info
+		t.certBrokerApproval = &copied
+	} else {
+		t.certBrokerApproval = nil
+	}
+	t.approvalMu.Unlock()
+
+	for _, user := range t.users {
+		b, err := json.Marshal(&map[string]any{
+			"type":       "cert_broker_approval",
+			"task_id":    t.Task.ID,
+			"project_id": t.Task.ProjectID,
+			"approval":   info,
+		})
+		util.LogPanic(err)
+		sockets.Message(user, b)
+	}
+}
+
+// GetCertBrokerApproval returns a copy of the active pending cert-broker approval,
+// or nil if the task is not awaiting approval.
+func (t *TaskRunner) GetCertBrokerApproval() *certbroker.ApprovalInfo {
+	t.approvalMu.RLock()
+	defer t.approvalMu.RUnlock()
+	if t.certBrokerApproval == nil || t.certBrokerApproval.Status != "pending" {
+		return nil
+	}
+	copied := *t.certBrokerApproval
+	return &copied
 }
 
 func (t *TaskRunner) saveStatus() {
@@ -459,6 +501,15 @@ func (t *TaskRunner) finishRun(actor audit.Actor) {
 	now := tz.Now()
 	t.Task.End = &now
 	t.saveStatus()
+
+	// Ensure any pending cert-broker approval banner is cleared and any
+	// prepared runtime secrets are dropped even if the task never ran.
+	if t.GetCertBrokerApproval() != nil {
+		t.SetCertBrokerApproval(nil)
+	}
+	if localJob, ok := t.job.(*LocalExecutor); ok {
+		localJob.clearPreparedSecrets()
+	}
 
 	// The task-bound survey-secret key is only needed until dispatch; drop it
 	// as soon as the task is terminal. Failure is non-fatal: the expired-key

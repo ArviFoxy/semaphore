@@ -12,7 +12,7 @@ import (
 )
 
 func (t *LocalExecutor) installInventory() (err error) {
-	if t.Inventory.SSHKeyID != nil {
+	if t.Inventory.SSHKeyID != nil && !t.shouldUseCertBroker() {
 		t.sshKeyInstallation, err = t.KeyInstaller.Install(t.Inventory.SSHKey, db.AccessKeyRoleAnsibleUser, t.Logger)
 		if err != nil {
 			return

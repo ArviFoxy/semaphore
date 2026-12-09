@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/semaphoreui/semaphore/pkg/certbroker"
 	"github.com/semaphoreui/semaphore/pkg/debuglog"
 	"github.com/semaphoreui/semaphore/pkg/jwt"
 	"github.com/semaphoreui/semaphore/pkg/metrics"
@@ -1371,18 +1372,21 @@ func (p *TaskPool) AddTaskFrom(
 			taskRunner)
 
 		job = &LocalExecutor{
-			Task:             taskRunner.Task,
-			Template:         taskRunner.Template,
-			Inventory:        taskRunner.Inventory,
-			Repository:       taskRunner.Repository,
-			Environment:      taskRunner.Environment,
-			Secret:           extraSecretVars,
-			Logger:           app.SetLogger(taskRunner),
-			App:              app,
-			KeyInstaller:     p.keyInstallationService,
-			RepoLock:         p.repoLock,
-			HostConfigs:      taskRunner.HostConfigs,
-			OutputsCollector: p.outputsCollector,
+			Task:                 taskRunner.Task,
+			Template:             taskRunner.Template,
+			Inventory:            taskRunner.Inventory,
+			Repository:           taskRunner.Repository,
+			Environment:          taskRunner.Environment,
+			Secret:               extraSecretVars,
+			Logger:               app.SetLogger(taskRunner),
+			App:                  app,
+			KeyInstaller:         p.keyInstallationService,
+			RepoLock:             p.repoLock,
+			HostConfigs:          taskRunner.HostConfigs,
+			OutputsCollector:     p.outputsCollector,
+			OnCertBrokerApproval: func(info *certbroker.ApprovalInfo) {
+				taskRunner.SetCertBrokerApproval(info)
+			},
 		}
 	}
 

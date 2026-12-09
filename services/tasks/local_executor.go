@@ -13,6 +13,7 @@ import (
 	"github.com/semaphoreui/semaphore/db"
 	"github.com/semaphoreui/semaphore/db_lib"
 	"github.com/semaphoreui/semaphore/pkg/agentprompt"
+	"github.com/semaphoreui/semaphore/pkg/certbroker"
 	"github.com/semaphoreui/semaphore/pkg/ssh"
 	"github.com/semaphoreui/semaphore/pkg/task_logger"
 	"github.com/semaphoreui/semaphore/pro_interfaces"
@@ -29,6 +30,18 @@ type LocalExecutor struct {
 	Secret      string             // Secret contains secrets received from Survey variables
 	Logger      task_logger.Logger // Logger allows to send logs and status to the server
 	JWT         string             // server-signed JWT
+
+	// OnCertBrokerApproval notifies the task runner when cert-broker approval
+	// starts or reaches a terminal state.
+	OnCertBrokerApproval func(info *certbroker.ApprovalInfo)
+
+	// certBrokerClient optionally overrides the cert-broker client built from util.Config (for tests).
+	certBrokerClient *certbroker.Client
+
+	usedCertBroker           bool
+	sshControlPathDir        string
+	certBrokerCheckoutDir    string
+	certBrokerApprovedCommit string
 
 	App db_lib.LocalApp
 
@@ -96,6 +109,15 @@ type LocalExecutor struct {
 	preparedPromptValues agentprompt.Values
 	preparedTplParams    any
 	prepared             bool
+}
+
+func (t *LocalExecutor) clearPreparedSecrets() {
+	t.mu.Lock()
+	// Drop references without mutating maps/slices that may still be read by a
+	// stopping child helper goroutine (e.g. RunPlaybook's PTY reader).
+	t.preparedInputs = nil
+	t.preparedEnv = nil
+	t.mu.Unlock()
 }
 
 func (t *LocalExecutor) IsKilled() bool {
@@ -512,7 +534,11 @@ func (t *LocalExecutor) getPlaybookArgs(username string, incomingVersion *string
 		args = append(args, "--ssh-common-args", sshArgs)
 	}
 
-	if t.Inventory.SSHKeyID != nil {
+	if t.shouldUseCertBroker() {
+		if user := util.Config.CertBrokerUser(); user != "" {
+			args = append(args, "--user", user)
+		}
+	} else if t.Inventory.SSHKeyID != nil {
 		switch t.Inventory.SSHKey.Type {
 		case db.AccessKeySSH:
 			if t.sshKeyInstallation.Login != "" {
@@ -868,6 +894,7 @@ func (t *LocalExecutor) Run(username string, incomingVersion *string, alias stri
 		AgentPromptValues: t.preparedPromptValues,
 		StopCh:            t.stopCh,
 	})
+	t.clearPreparedSecrets()
 	// A failed playbook still reaches its stats, so they are read regardless.
 	t.collectHosts()
 	if err != nil {
@@ -1070,6 +1097,11 @@ func (t *LocalExecutor) Prepare(username string, incomingVersion *string, alias 
 
 	t.SetStatus(task_logger.TaskRunningStatus) // It is required for local mode. Don't delete
 
+	if err = t.validateCertBrokerPolicy(); err != nil {
+		t.Log(err.Error())
+		return err
+	}
+
 	// The credential mappings of the project apply to every git operation of the
 	// task, so they are installed before the first clone.
 	if err = t.installHostConfigs(); err != nil {
@@ -1243,6 +1275,54 @@ func (t *LocalExecutor) Prepare(username string, incomingVersion *string, alias 
 		}
 	}
 
+	// Request ephemeral cert-broker authorization as the final step of Prepare,
+	// after git checkout, galaxy requirements, and playbook args succeed, so
+	// pre-run failures never waste an approval and galaxy never sees SSH_AUTH_SOCK.
+	if t.shouldUseCertBroker() {
+		if err = t.verifyCertBrokerCheckout(); err != nil {
+			t.Log("Repository verification failed before approval: " + err.Error())
+			return err
+		}
+		var vaultPassword string
+		vaultPassword, err = t.installCertBrokerSSHKey()
+		if err != nil {
+			return err
+		}
+		if err = t.verifyCertBrokerCheckout(); err != nil {
+			t.Log("Repository verification failed after approval: " + err.Error())
+			t.destroyKeys()
+			return err
+		}
+		if sshEnv := t.getSSHAgentEnv(); sshEnv != "" {
+			environmentVariables = append(environmentVariables, sshEnv)
+		}
+		cpDir, cpErr := t.initSSHControlPathDir()
+		if cpErr != nil {
+			t.Log("Failed to create per-task SSH control path directory: " + cpErr.Error())
+			t.destroyKeys()
+			return cpErr
+		}
+		environmentVariables = append(
+			environmentVariables,
+			"ANSIBLE_SSH_CONTROL_PATH_DIR="+cpDir,
+			"ANSIBLE_SSH_CONTROL_PATH=%(directory)s/%%C",
+		)
+		if vaultPassword != "" {
+			helperPath, helperErr := writeVaultEnvHelper(cpDir)
+			if helperErr != nil {
+				t.Log("Failed to create vault password helper: " + helperErr.Error())
+				t.cleanupSSHControlPathDir()
+				t.destroyKeys()
+				return helperErr
+			}
+			environmentVariables = append(
+				environmentVariables,
+				"ANSIBLE_VAULT_PASSWORD_FILE="+helperPath,
+				"SEMAPHORE_VAULT_PASSWORD="+vaultPassword,
+			)
+		}
+	}
+
 	t.preparedEnv = environmentVariables
 	t.preparedArgsMap = argsMap
 	t.preparedInputs = inputs
@@ -1257,6 +1337,8 @@ func (t *LocalExecutor) Prepare(username string, incomingVersion *string, alias 
 // inventory files, app-level working dirs. Safe to invoke on a partially-prepared
 // executor — the underlying destroyers tolerate missing state.
 func (t *LocalExecutor) Cleanup() {
+	t.clearPreparedSecrets()
+	t.cleanupSSHControlPathDir()
 	t.destroyKeys()
 	t.destroyInventoryFile()
 	t.destroyExtraVarsFiles()
@@ -1434,6 +1516,13 @@ func (t *LocalExecutor) updateAndCheckoutRepository() error {
 		return err
 	}
 
+	if t.shouldUseCertBroker() {
+		if err := t.prepareCleanCertBrokerCheckout(); err != nil {
+			t.Log("Failed to prepare clean repository checkout: " + err.Error())
+			return err
+		}
+	}
+
 	return nil
 }
 
@@ -1524,7 +1613,7 @@ func (t *LocalExecutor) installVaultKeyFiles() (err error) {
 }
 
 func (t *LocalExecutor) getSSHAgentEnv() string {
-	if t.Inventory.SSHKey.Type == db.AccessKeySSH && t.Inventory.SSHKeyID != nil && t.sshKeyInstallation.SSHAgent != nil {
+	if t.sshKeyInstallation.SSHAgent != nil {
 		return fmt.Sprintf("SSH_AUTH_SOCK=%s", t.sshKeyInstallation.SSHAgent.SocketFile)
 	}
 	return ""
@@ -1550,15 +1639,17 @@ func (t *LocalExecutor) hostConfigEnv() []string {
 }
 
 // inventorySSHCommonArgs returns the ssh options ansible must use to reach the
-// hosts of the inventory, so a host mapping selects the credential for them the
-// same way it does for git.
+// hosts of the inventory, combining project host-config mappings and configured
+// host-key verification options.
 func (t *LocalExecutor) inventorySSHCommonArgs() string {
-	configPath := t.hostConfigInstallation.SSHConfigPath()
-	if configPath == "" {
-		return ""
+	var parts []string
+	if configPath := t.hostConfigInstallation.SSHConfigPath(); configPath != "" {
+		parts = append(parts, fmt.Sprintf("-F %s", configPath))
 	}
-
-	return fmt.Sprintf("-F %s", configPath)
+	if hostKeyArgs := t.ansibleHostKeyCheckingArgs(); hostKeyArgs != "" {
+		parts = append(parts, hostKeyArgs)
+	}
+	return strings.Join(parts, " ")
 }
 
 // installHostConfigs generates the ssh config and git rewrites the credential

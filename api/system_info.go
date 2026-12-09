@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/semaphoreui/semaphore/api/helpers"
@@ -40,12 +41,30 @@ type SystemInfo struct {
 	Roles             []db.Role               `json:"roles"`
 	BoltdbUsed        bool                    `json:"boltdb_used"`
 	JWT               SystemInfoJWT           `json:"jwt"`
+	CertBroker        SystemInfoCertBroker    `json:"cert_broker"`
 }
 
 // SystemInfoJWT exposes the global JWT configuration for the WebUI.
 type SystemInfoJWT struct {
 	Enabled bool   `json:"enabled"`
 	MaxTTL  string `json:"max_ttl,omitempty"`
+}
+
+// SystemInfoCertBroker exposes whether per-task cert-broker approvals are active.
+type SystemInfoCertBroker struct {
+	Enabled bool   `json:"enabled"`
+	Origin  string `json:"origin,omitempty"`
+}
+
+func certBrokerOrigin() string {
+	if !util.Config.CertBrokerEnabled() {
+		return ""
+	}
+	u, err := url.Parse(strings.TrimSpace(util.Config.CertBroker.URL))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
 }
 
 // planTier reduces the name of a license plan to the edition it unlocks: "enterprise" for an
@@ -142,6 +161,10 @@ func (c *SystemInfoController) GetSystemInfo(w http.ResponseWriter, r *http.Requ
 		JWT: SystemInfoJWT{
 			Enabled: util.Config.JWT.Enabled,
 			MaxTTL:  util.Config.JWT.MaxTTL,
+		},
+		CertBroker: SystemInfoCertBroker{
+			Enabled: util.Config.CertBrokerEnabled(),
+			Origin:  certBrokerOrigin(),
 		},
 	}
 

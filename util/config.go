@@ -535,6 +535,18 @@ type ConfigDirs struct {
 	SSHAgentSockets string `json:"ssh_agent_sockets,omitempty" env:"SEMAPHORE_SSH_AGENT_SOCKETS_DIR" default:"/tmp/semaphore"`
 }
 
+// CertBrokerConfig configures per-task ephemeral SSH certificate issuance
+// via cert-broker with browser passkey approval.
+type CertBrokerConfig struct {
+	Enabled         bool   `json:"enabled,omitempty" env:"SEMAPHORE_CERT_BROKER_ENABLED"`
+	Enforce         bool   `json:"enforce,omitempty" env:"SEMAPHORE_CERT_BROKER_ENFORCE"`
+	URL             string `json:"url,omitempty" env:"SEMAPHORE_CERT_BROKER_URL"`
+	User            string `json:"user,omitempty" default:"ansible" env:"SEMAPHORE_CERT_BROKER_USER"`
+	TokenFile       string `json:"token_file,omitempty" env:"SEMAPHORE_CERT_BROKER_TOKEN_FILE"`
+	CACertFile      string `json:"ca_cert_file,omitempty" env:"SEMAPHORE_CERT_BROKER_CA_CERT_FILE"`
+	PollIntervalSec int    `json:"poll_interval_sec,omitempty" default:"1" env:"SEMAPHORE_CERT_BROKER_POLL_INTERVAL_SEC"`
+}
+
 // JWTConfig issuance for task executions (used by playbooks to authenticate to
 type JWTConfig struct {
 	Enabled    bool   `json:"enabled,omitempty" env:"SEMAPHORE_JWT_ENABLED"`
@@ -608,7 +620,7 @@ type SshConfig struct {
 	// trusted and pinned, and any later host-key change is rejected.
 	KnownHostsFile string `json:"known_hosts_file,omitempty" env:"SEMAPHORE_SSH_KNOWN_HOSTS_FILE"`
 
-	StrictHostKeyChecking SshStrictHostKeyChecking `json:"strict_host_key_checking,omitempty" env:"" default:"no"`
+	StrictHostKeyChecking SshStrictHostKeyChecking `json:"strict_host_key_checking,omitempty" env:"SEMAPHORE_SSH_STRICT_HOST_KEY_CHECKING" default:"no"`
 }
 
 // ListenPort is the HTTP listen port of the server. In the config file it may
@@ -794,6 +806,8 @@ type ConfigType struct {
 
 	JWT *JWTConfig `json:"jwt,omitempty"`
 
+	CertBroker *CertBrokerConfig `json:"cert_broker,omitempty"`
+
 	// PasswordLoginDisable rejects the "password" login method, leaving LDAP and
 	// OpenID Connect as the only ways in. Set it once an identity provider is
 	// configured and working, so that local passwords stop being a second door.
@@ -910,6 +924,42 @@ func (conf *ConfigType) GetSshConfigPath() string {
 		return conf.Ssh.ConfigPath
 	}
 	return conf.SshConfigPath
+}
+
+// CertBrokerEnabled reports whether per-task cert-broker SSH certificate issuance is enabled.
+func (conf *ConfigType) CertBrokerEnabled() bool {
+	return conf != nil && conf.CertBroker != nil && conf.CertBroker.Enabled
+}
+
+// CertBrokerEnforced reports whether Semaphore must refuse non-Ansible apps and
+// inventories with static SSH/become keys so every task goes through cert-broker.
+func (conf *ConfigType) CertBrokerEnforced() bool {
+	return conf.CertBrokerEnabled() && conf.CertBroker.Enforce
+}
+
+// CertBrokerUser returns the SSH user/profile requested from cert-broker.
+func (conf *ConfigType) CertBrokerUser() string {
+	if conf != nil && conf.CertBroker != nil && strings.TrimSpace(conf.CertBroker.User) != "" {
+		return strings.TrimSpace(conf.CertBroker.User)
+	}
+	return "ansible"
+}
+
+// CertBrokerPollInterval returns the interval between cert-broker approval polls.
+func (conf *ConfigType) CertBrokerPollInterval() time.Duration {
+	if conf != nil && conf.CertBroker != nil && conf.CertBroker.PollIntervalSec > 0 {
+		return time.Duration(conf.CertBroker.PollIntervalSec) * time.Second
+	}
+	return time.Second
+}
+
+// AnsibleHostKeyChecking reports whether Ansible tasks should verify SSH host keys.
+func (conf *ConfigType) AnsibleHostKeyChecking() bool {
+	if conf == nil || conf.Ssh == nil {
+		return false
+	}
+	return conf.Ssh.StrictHostKeyChecking == SshStrictHostKeyCheckingYes ||
+		conf.Ssh.StrictHostKeyChecking == SshStrictHostKeyCheckingAcceptNew
 }
 
 func (conf *ConfigType) GetRunnerRegistrationToken() string {

@@ -1,7 +1,10 @@
 <template>
   <div
     class="task-log-view"
-    :class="{'task-log-view--with-message': item.message || item.commit_message}"
+    :class="{
+      'task-log-view--with-message': item.message || item.commit_message,
+      'task-log-view--with-approval': hasPendingApproval,
+    }"
     data-testid="taskLog-page"
   >
     <div class="px-5 task-log-view__message" data-testid="taskLog-messageBar">
@@ -61,6 +64,53 @@
     </v-tabs>
 
     <div v-if="tab === 0" data-testid="taskLog-logPanel">
+      <v-alert
+        v-if="hasPendingApproval"
+        type="warning"
+        variant="tonal"
+        prominent
+        class="ma-3 task-log-view__approvalBanner"
+        data-testid="taskLog-certBrokerApproval"
+      >
+        <div class="d-flex flex-wrap align-center justify-space-between ga-3">
+          <div style="min-width: 0;">
+            <div class="text-body-large font-weight-bold">
+              {{ $t('sshApprovalRequired') }}
+            </div>
+            <div
+              v-if="certBrokerApproval.reason"
+              class="text-body-medium mt-1"
+              data-testid="taskLog-certBrokerReason"
+            >
+              {{ certBrokerApproval.reason }}
+            </div>
+            <div
+              v-if="certBrokerApproval.key_fingerprint"
+              class="text-body-small mt-1 task-log-view__approvalFingerprint"
+              data-testid="taskLog-certBrokerFingerprint"
+            >
+              {{ $t('sshApprovalKeyFingerprint') }}: {{ certBrokerApproval.key_fingerprint }}
+            </div>
+            <div
+              v-if="approvalPopupBlocked"
+              class="text-body-small mt-1 font-weight-medium"
+              data-testid="taskLog-certBrokerPopupBlocked"
+            >
+              {{ $t('sshApprovalPopupBlocked') }}
+            </div>
+          </div>
+          <v-btn
+            color="primary"
+            variant="elevated"
+            prepend-icon="mdi-shield-key-outline"
+            @click="openApprovalPopup(false)"
+            data-testid="taskLog-certBrokerApproveBtn"
+          >
+            {{ $t('sshApprovalButton') }}
+          </v-btn>
+        </div>
+      </v-alert>
+
       <div
         class="task-log-records"
         data-testid="taskLog-output"
@@ -254,6 +304,21 @@ $task-log-status-tab-height:
     #{$card-title-height + $task-log-message-height-total + $task-log-status-tab-height});
 }
 
+.task-log-view--with-approval .task-log-records {
+  height: calc(90dvh -
+    #{$card-title-height + $task-log-status-tab-height} - 140px);
+}
+
+.task-log-view--with-message.task-log-view--with-approval .task-log-records {
+  height: calc(90dvh -
+    #{$card-title-height + $task-log-message-height-total + $task-log-status-tab-height} - 140px);
+}
+
+.task-log-view__approvalFingerprint {
+  font-family: monospace;
+  word-break: break-all;
+}
+
 .v-dialog--fullscreen {
 
   .task-log-records {
@@ -357,6 +422,9 @@ export default {
       schedule: null,
       integration: null,
       autoScroll: true,
+      certBrokerApproval: null,
+      approvalPopupBlocked: false,
+      lastOpenedApprovalId: null,
       // stages: null,
     };
   },
@@ -412,6 +480,12 @@ export default {
 
     isPro() {
       return (process.env.VUE_APP_BUILD_TYPE || '').startsWith('pro_');
+    },
+
+    hasPendingApproval() {
+      return this.certBrokerApproval != null
+        && this.certBrokerApproval.status === 'pending'
+        && !this.isTaskStopped;
     },
   },
 
@@ -515,6 +589,84 @@ export default {
       this.user = {};
       this.schedule = null;
       this.integration = null;
+      this.certBrokerApproval = null;
+      this.approvalPopupBlocked = false;
+      this.lastOpenedApprovalId = null;
+    },
+
+    isSafeApprovalUrl(rawUrl) {
+      if (!rawUrl || typeof rawUrl !== 'string') {
+        return false;
+      }
+      try {
+        const parsed = new URL(rawUrl);
+        const expectedOrigin = this.systemInfo?.cert_broker?.origin;
+        if (expectedOrigin && parsed.origin !== expectedOrigin) {
+          return false;
+        }
+        if (parsed.protocol === 'https:') {
+          return true;
+        }
+        if (parsed.protocol === 'http:') {
+          return ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+        }
+        return false;
+      } catch (e) {
+        return false;
+      }
+    },
+
+    handleCertBrokerApproval(approval, autoOpen) {
+      if (!approval || approval.status !== 'pending' || this.isTaskStopped) {
+        this.certBrokerApproval = null;
+        this.approvalPopupBlocked = false;
+        return;
+      }
+
+      this.certBrokerApproval = approval;
+
+      if (autoOpen && approval.request_id && approval.request_id !== this.lastOpenedApprovalId) {
+        this.openApprovalPopup(true);
+      }
+    },
+
+    openApprovalPopup(isAuto = false) {
+      const url = this.certBrokerApproval?.approval_url;
+      if (!this.isSafeApprovalUrl(url)) {
+        return;
+      }
+
+      const popup = window.open(url, 'cert_broker_approval', 'popup=yes,width=680,height=820');
+      if (this.certBrokerApproval.request_id) {
+        this.lastOpenedApprovalId = this.certBrokerApproval.request_id;
+      }
+
+      if (popup) {
+        this.approvalPopupBlocked = false;
+        try {
+          popup.focus();
+        } catch (e) {
+          // Cross-origin focus may be restricted by browser policy.
+        }
+      } else if (isAuto) {
+        this.approvalPopupBlocked = true;
+      }
+    },
+
+    async loadApproval() {
+      try {
+        const res = await axios({
+          method: 'get',
+          url: `/api/project/${this.projectId}/tasks/${this.itemId}/approval`,
+          responseType: 'json',
+        });
+        if (res.status === 200 && res.data) {
+          return res.data;
+        }
+        return null;
+      } catch (e) {
+        return null;
+      }
     },
 
     onWebsocketDataReceived(data) {
@@ -530,12 +682,19 @@ export default {
             ...data,
             type: undefined,
           });
+          if (this.isTaskStopped) {
+            this.certBrokerApproval = null;
+            this.approvalPopupBlocked = false;
+          }
           break;
         case 'log':
           this.outputBuffer.push({
             ...data,
             id: data.time + data.output,
           });
+          break;
+        case 'cert_broker_approval':
+          this.handleCertBrokerApproval(data.approval, true);
           break;
         default:
           break;
@@ -566,7 +725,7 @@ export default {
       // slower response of an earlier task can land after a later one.
       const requested = { project: this.projectId, task: this.itemId };
 
-      const [output, user, schedule, integration] = await Promise.all([
+      const [output, user, schedule, integration, approval] = await Promise.all([
 
         (await axios({
           method: 'get',
@@ -590,6 +749,10 @@ export default {
         this.item.integration_id && this.canRead
           ? this.loadOrigin(`/api/project/${this.projectId}/integrations/${this.item.integration_id}`)
           : null,
+
+        !this.isTaskStopped && this.systemInfo?.cert_broker?.enabled
+          ? this.loadApproval()
+          : null,
       ]);
 
       if (requested.project !== this.projectId || requested.task !== this.itemId) {
@@ -600,6 +763,9 @@ export default {
       this.user = user;
       this.schedule = schedule;
       this.integration = integration;
+      if (approval) {
+        this.handleCertBrokerApproval(approval, false);
+      }
     },
   },
 };

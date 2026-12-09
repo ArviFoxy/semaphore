@@ -179,3 +179,128 @@ describe('TaskLogView.vue agent log', () => {
     expect(wrapper.vm.output[0].agent).to.include({ kind: 'result', text: 'of another task' });
   });
 });
+
+describe('TaskLogView.vue cert-broker passkey approval', () => {
+  let http;
+  let wrapper;
+  let origOpen;
+  let opened;
+
+  beforeEach(() => {
+    http = mockAxios();
+    opened = [];
+    origOpen = window.open;
+  });
+
+  afterEach(() => {
+    if (wrapper) {
+      wrapper.unmount();
+      wrapper = null;
+    }
+    window.open = origOpen;
+    http.restore();
+  });
+
+  it('opens a focused popup on websocket approval event and clears on approved status', async () => {
+    let focused = false;
+    window.open = (url, name, features) => {
+      opened.push({ url, name, features });
+      return { focus: () => { focused = true; } };
+    };
+
+    http.respond((config) => (config.url.endsWith('/output') ? [] : {}));
+    wrapper = mountView({ id: 42, status: 'running' });
+    await flush();
+
+    wrapper.vm.onWebsocketDataReceived({
+      project_id: 7,
+      task_id: 42,
+      type: 'cert_broker_approval',
+      approval: {
+        request_id: 'req-1',
+        approval_url: 'https://broker.example.test/broker/approve/req-1',
+        key_fingerprint: 'SHA256:abc',
+        reason: 'task #42: Site (site.yml)',
+        status: 'pending',
+      },
+    });
+
+    expect(wrapper.vm.hasPendingApproval).to.equal(true);
+    expect(wrapper.vm.approvalPopupBlocked).to.equal(false);
+    expect(opened).to.have.lengthOf(1);
+    expect(opened[0].url).to.equal('https://broker.example.test/broker/approve/req-1');
+    expect(opened[0].features).to.include('popup=yes');
+    expect(focused).to.equal(true);
+
+    wrapper.vm.onWebsocketDataReceived({
+      project_id: 7,
+      task_id: 42,
+      type: 'cert_broker_approval',
+      approval: {
+        request_id: 'req-1',
+        status: 'approved',
+      },
+    });
+
+    expect(wrapper.vm.hasPendingApproval).to.equal(false);
+  });
+
+  it('flags blocked popups and refuses non-https or wrong-origin approval urls', async () => {
+    window.open = () => null;
+    http.respond((config) => (config.url.endsWith('/output') ? [] : {}));
+    wrapper = mountView(
+      { id: 42, status: 'running' },
+      { systemInfo: { cert_broker: { enabled: true, origin: 'https://broker.example.test' } } },
+    );
+    await flush();
+
+    wrapper.vm.onWebsocketDataReceived({
+      project_id: 7,
+      task_id: 42,
+      type: 'cert_broker_approval',
+      approval: {
+        request_id: 'req-2',
+        approval_url: 'https://broker.example.test/broker/approve/req-2',
+        status: 'pending',
+      },
+    });
+
+    expect(wrapper.vm.hasPendingApproval).to.equal(true);
+    expect(wrapper.vm.approvalPopupBlocked).to.equal(true);
+
+    expect(wrapper.vm.isSafeApprovalUrl(['javascript', 'alert(1)'].join(':'))).to.equal(false);
+    expect(wrapper.vm.isSafeApprovalUrl('http://broker.example.test/broker/approve/x')).to.equal(false);
+    expect(wrapper.vm.isSafeApprovalUrl('https://other.example.test/broker/approve/x')).to.equal(false);
+    expect(wrapper.vm.isSafeApprovalUrl('https://broker.example.test/broker/approve/x')).to.equal(true);
+  });
+
+  it('fetches active approval on load when cert_broker is enabled', async () => {
+    window.open = (url) => {
+      opened.push(url);
+      return {};
+    };
+    http.respond((config) => {
+      if (config.url.endsWith('/output')) return [];
+      if (config.url.endsWith('/approval')) {
+        return {
+          request_id: 'req-3',
+          approval_url: 'https://broker.example.test/broker/approve/req-3',
+          key_fingerprint: 'SHA256:def',
+          status: 'pending',
+        };
+      }
+      return {};
+    });
+
+    wrapper = mountView(
+      { id: 42, status: 'running' },
+      { systemInfo: { cert_broker: { enabled: true } } },
+    );
+    await flush();
+
+    expect(wrapper.vm.hasPendingApproval).to.equal(true);
+    expect(wrapper.vm.certBrokerApproval.request_id).to.equal('req-3');
+    // Loading an already-running task shows the banner without unsolicited auto-popup.
+    expect(opened).to.have.lengthOf(0);
+  });
+});

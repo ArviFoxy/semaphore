@@ -1258,4 +1258,9 @@ export default {
   whatsNewRelease: 'Release',
   whatsNewLoadError: 'Failed to load the list of new features.',
   whatsNewOpensInNewTab: 'opens in a new tab',
+
+  sshApprovalRequired: 'SSH Certificate Approval Required',
+  sshApprovalButton: 'Approve with Passkey',
+  sshApprovalPopupBlocked: 'Popup was blocked by the browser. Click "Approve with Passkey" to open the approval window.',
+  sshApprovalKeyFingerprint: 'Key fingerprint',
 };

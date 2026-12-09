@@ -231,6 +231,27 @@ func (c *TaskController) GetTask(w http.ResponseWriter, r *http.Request) {
 	helpers.WriteJSON(w, http.StatusOK, task)
 }
 
+// GetTaskApproval returns the active pending cert-broker approval for a task,
+// or 204 No Content when no approval is pending.
+func (c *TaskController) GetTaskApproval(w http.ResponseWriter, r *http.Request) {
+	task := helpers.GetFromContext(r, "task").(db.Task)
+	activeTask, err := taskPool(r).GetTask(task.ID)
+	if err != nil {
+		helpers.WriteError(w, err)
+		return
+	}
+	if activeTask == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	approval := activeTask.GetCertBrokerApproval()
+	if approval == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	helpers.WriteJSON(w, http.StatusOK, approval)
+}
+
 func (c *TaskController) GetTaskPermissionsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		project := helpers.GetFromContext(r, "project").(db.Project)

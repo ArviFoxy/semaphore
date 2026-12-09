@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os/exec"
 	"path"
 	"path/filepath"
@@ -36,7 +37,11 @@ func (p AnsiblePlaybook) makeCmd(command string, args []string, environmentVars 
 
 	cmd.Env = append(cmd.Env, "PYTHONUNBUFFERED=1")
 	cmd.Env = append(cmd.Env, "ANSIBLE_FORCE_COLOR=True")
-	cmd.Env = append(cmd.Env, "ANSIBLE_HOST_KEY_CHECKING=False")
+	if util.Config != nil && util.Config.AnsibleHostKeyChecking() {
+		cmd.Env = append(cmd.Env, "ANSIBLE_HOST_KEY_CHECKING=True")
+	} else {
+		cmd.Env = append(cmd.Env, "ANSIBLE_HOST_KEY_CHECKING=False")
+	}
 	//cmd.Env = append(cmd.Env, "ANSIBLE_SSH_ARGS=-o UserKnownHostsFile=/dev/null")
 	cmd.Env = append(cmd.Env, BaseEnvironmentVars()...)
 	cmd.Env = append(cmd.Env, fmt.Sprintf("HOME=%s", GetHomeDir(p.Repository, p.TemplateID)))
@@ -150,9 +155,10 @@ func (p AnsiblePlaybook) RunPlaybook(args []string, environmentVars []string, in
 		return err
 	}
 
+	pendingInputs := maps.Clone(inputs)
 	go func() {
 
-		b := make([]byte, 100)
+		b := make([]byte, 512)
 
 		var e error
 
@@ -163,11 +169,14 @@ func (p AnsiblePlaybook) RunPlaybook(args []string, environmentVars []string, in
 				break
 			}
 
-			s := strings.TrimSpace(string(b[0:n]))
-
-			for k, v := range inputs {
-				if strings.HasPrefix(s, k) {
-					_, _ = ptmx.WriteString(v + "\n")
+			chunk := string(b[0:n])
+			for _, line := range strings.FieldsFunc(chunk, func(r rune) bool { return r == '\r' || r == '\n' }) {
+				s := strings.TrimSpace(line)
+				for k, v := range pendingInputs {
+					if strings.HasPrefix(s, k) {
+						_, _ = ptmx.WriteString(v + "\n")
+						delete(pendingInputs, k)
+					}
 				}
 			}
 		}

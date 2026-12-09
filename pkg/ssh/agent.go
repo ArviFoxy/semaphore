@@ -1,12 +1,16 @@
 package ssh
 
 import (
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
 	"path"
+	"sync"
+	"time"
 
 	"github.com/semaphoreui/semaphore/db"
 	"github.com/semaphoreui/semaphore/pkg/random"
@@ -18,16 +22,22 @@ import (
 )
 
 type AgentKey struct {
-	Key        []byte
-	Passphrase []byte
+	Key          []byte
+	Passphrase   []byte
+	RawKey       any
+	Certificate  *ssh.Certificate
+	Comment      string
+	LifetimeSecs uint32
 }
 
 type Agent struct {
 	Keys       []AgentKey
 	Logger     task_logger.Logger
 	listener   net.Listener
+	keyring    agent.Agent
 	SocketFile string
 	done       chan struct{}
+	closeOnce  *sync.Once
 }
 
 func NewAgent() Agent {
@@ -43,9 +53,12 @@ func (a *Agent) Listen() error {
 			err error
 		)
 
-		if len(k.Passphrase) == 0 {
+		switch {
+		case k.RawKey != nil:
+			key = k.RawKey
+		case len(k.Passphrase) == 0:
 			key, err = ssh.ParseRawPrivateKey(k.Key)
-		} else {
+		default:
 			key, err = ssh.ParseRawPrivateKeyWithPassphrase(k.Key, k.Passphrase)
 		}
 
@@ -54,11 +67,16 @@ func (a *Agent) Listen() error {
 		}
 
 		if err := keyring.Add(agent.AddedKey{
-			PrivateKey: key,
+			PrivateKey:   key,
+			Certificate:  k.Certificate,
+			Comment:      k.Comment,
+			LifetimeSecs: k.LifetimeSecs,
 		}); err != nil {
 			return fmt.Errorf("adding private key: %w", err)
 		}
 	}
+
+	a.keyring = keyring
 
 	if err := os.MkdirAll(path.Dir(a.SocketFile), 0o755); err != nil {
 		return fmt.Errorf("creating socket directory: %w", err)
@@ -86,6 +104,7 @@ func (a *Agent) Listen() error {
 	l.SetUnlinkOnClose(true)
 	a.listener = l
 	a.done = make(chan struct{})
+	a.closeOnce = &sync.Once{}
 
 	go func() {
 		for {
@@ -117,13 +136,91 @@ func (a *Agent) Listen() error {
 }
 
 func (a *Agent) Close() error {
-	if a.done != nil {
-		close(a.done)
+	var closeErr error
+	doClose := func() {
+		if a.keyring != nil {
+			_ = a.keyring.RemoveAll()
+		}
+		for i := range a.Keys {
+			clear(a.Keys[i].Key)
+			clear(a.Keys[i].Passphrase)
+			if priv, ok := a.Keys[i].RawKey.(ed25519.PrivateKey); ok {
+				clear(priv)
+			}
+			a.Keys[i].RawKey = nil
+			a.Keys[i].Certificate = nil
+		}
+		if a.done != nil {
+			close(a.done)
+		}
+		if a.listener != nil {
+			closeErr = a.listener.Close()
+		}
 	}
-	if a.listener != nil {
-		return a.listener.Close()
+	if a.closeOnce != nil {
+		a.closeOnce.Do(doClose)
+	} else {
+		doClose()
 	}
-	return nil
+	return closeErr
+}
+
+// StartSSHAgentWithCert starts an in-process SSH agent serving an in-memory private
+// key and its OpenSSH certificate on a 0600 per-task Unix domain socket.
+func StartSSHAgentWithCert(
+	projectID int,
+	taskID int,
+	privKey any,
+	cert *ssh.Certificate,
+	comment string,
+	logger task_logger.Logger,
+) (*Agent, error) {
+	socketFilename := fmt.Sprintf("ag-%d-%s.sock", taskID, random.String(8))
+	baseDir := util.Config.GetProjectTmpDir(projectID)
+	if util.Config.Dirs != nil && util.Config.Dirs.SSHAgentSockets != "" {
+		baseDir = util.Config.Dirs.SSHAgentSockets
+	}
+	socketFile := path.Join(baseDir, socketFilename)
+	// Unix domain socket sun_path is capped at 108 bytes on Linux (104 on macOS).
+	if len(socketFile) > 96 {
+		socketFile = path.Join(os.TempDir(), socketFilename)
+	}
+
+	sshAgent := &Agent{
+		Logger: logger,
+		Keys: []AgentKey{
+			{
+				RawKey:       privKey,
+				Certificate:  cert,
+				Comment:      comment,
+				LifetimeSecs: certLifetimeSecs(cert, time.Now()),
+			},
+		},
+		SocketFile: socketFile,
+	}
+
+	if err := sshAgent.Listen(); err != nil {
+		_ = sshAgent.Close()
+		return nil, err
+	}
+	return sshAgent, nil
+}
+
+// certLifetimeSecs returns the remaining validity of cert in seconds for
+// agent.AddedKey.LifetimeSecs, or 0 when cert has no finite expiration.
+func certLifetimeSecs(cert *ssh.Certificate, now time.Time) uint32 {
+	if cert == nil || cert.ValidBefore == ssh.CertTimeInfinity {
+		return 0
+	}
+	rem := time.Unix(int64(cert.ValidBefore), 0).Sub(now)
+	if rem <= 0 {
+		return 1
+	}
+	secs := uint64(rem.Seconds()) + 1
+	if secs > math.MaxUint32 {
+		return math.MaxUint32
+	}
+	return uint32(secs)
 }
 
 func StartSSHAgent(key db.AccessKey, logger task_logger.Logger) (Agent, error) {
