@@ -25,7 +25,7 @@
       density="compact"
     ></v-text-field>
 
-    <div style="position: relative">
+    <div v-if="isTagsAvailable" style="position: relative">
       <v-combobox
         v-model="item.tags"
         :label="$t('Tags')"
@@ -37,7 +37,7 @@
         "
         :required="!!projectId"
         data-testid="runner-tags"
-        :disabled="formSaving || !isTagsAvailable"
+        :disabled="formSaving"
         :loading="tagSuggestions == null"
         multiple
         chips
@@ -46,20 +46,6 @@
         variant="outlined"
         hide-details
       />
-
-      <v-chip
-        v-if="!isTagsAvailable"
-        color="hsl(348deg, 86%, 61%)"
-        class="text-white"
-        variant="flat"
-        size="small"
-        label
-        style="position: absolute; top: -10px; right: 15px"
-        @click="upgradeToPro('runners')"
-        data-testid="runner-tagsUpgrade"
-      >
-        Upgrade to PRO
-      </v-chip>
     </div>
 
     <!-- cols / sm: Vuetify 2 put the two checkboxes under each other in the narrow mobile dialog

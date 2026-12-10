@@ -2,7 +2,6 @@ import './setup';
 import { expect } from 'chai';
 import { mount } from '@vue/test-utils';
 import IntegrationForm from '@/components/IntegrationForm.vue';
-import EventBus from '@/event-bus';
 import mockAxios from './helpers/axiosMock';
 
 async function flush() {
@@ -45,7 +44,7 @@ describe('IntegrationForm.vue', () => {
     http.restore();
   });
 
-  it('shows the target toggle only when the workflows feature is on', async () => {
+  it('shows the target toggle only when workflow integrations are available', async () => {
     http.respond((c) => respondTo(c.url));
 
     const without = mountForm({ itemId: 'new', features: {} });
@@ -53,7 +52,10 @@ describe('IntegrationForm.vue', () => {
     expect(without.find('.IntegrationForm__target').exists()).to.equal(false);
     expect(http.requests.map((r) => r.url)).to.not.include('/api/project/7/workflows');
 
-    const withWorkflows = mountForm({ itemId: 'new', features: { workflows: true } });
+    const withWorkflows = mountForm({
+      itemId: 'new',
+      features: { workflows: true, workflow_integrations_management: true },
+    });
     await flush();
     expect(withWorkflows.find('.IntegrationForm__target').exists()).to.equal(true);
     expect(http.requests.map((r) => r.url)).to.include('/api/project/7/workflows');
@@ -135,28 +137,13 @@ describe('IntegrationForm.vue', () => {
     expect(wrapper.find('.IntegrationForm__target').exists()).to.equal(false);
   });
 
-  it('disables the workflow select and offers an upgrade without the Pro feature', async () => {
+  it('hides the workflow target toggle and upgrade chip without the Pro feature', async () => {
     http.respond((c) => respondTo(c.url));
     const wrapper = mountForm({ itemId: 'new', features: { workflows: true } });
     await flush();
-    wrapper.vm.setTarget('workflow');
-    await flush();
 
-    expect(wrapper.find('.IntegrationForm__target').exists()).to.equal(true, 'the toggle stays');
-    expect(wrapper.find('.IntegrationForm__workflow').classes()).to.include('v-input--disabled');
-    const chip = wrapper.find('.IntegrationForm__upgrade');
-    expect(chip.exists()).to.equal(true);
-    expect(chip.text()).to.equal('Upgrade to PRO');
-
-    const events = [];
-    const listener = (e) => events.push(e);
-    EventBus.$on('i-subscription', listener);
-    try {
-      await chip.trigger('click');
-    } finally {
-      EventBus.$off('i-subscription', listener);
-    }
-    expect(events).to.deep.equal([{ feature: 'workflow_integrations_management' }]);
+    expect(wrapper.find('.IntegrationForm__target').exists()).to.equal(false);
+    expect(wrapper.find('.IntegrationForm__upgrade').exists()).to.equal(false);
   });
 
   it('shows the workflow select without the chip when the Pro feature is on', async () => {
@@ -180,7 +167,7 @@ describe('IntegrationForm.vue', () => {
     await flush();
 
     expect(wrapper.find('.IntegrationForm__workflow').classes()).to.include('v-input--disabled');
-    expect(wrapper.find('.IntegrationForm__upgrade').exists()).to.equal(true);
+    expect(wrapper.find('.IntegrationForm__upgrade').exists()).to.equal(false);
 
     wrapper.vm.item.name = 'renamed';
     await flush();

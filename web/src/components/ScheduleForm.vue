@@ -42,7 +42,7 @@
       data-testid="scheduleForm-name"
     ></v-text-field>
     <div
-      v-if="workflowsEnabled"
+      v-if="workflowsEnabled && workflowSchedulesAvailable"
       class="d-flex justify-space-between align-center mb-2 ScheduleForm__target"
       data-testid="scheduleForm-target"
     >
@@ -106,20 +106,6 @@
         :menu-props="{ maxHeight: 304 }"
         data-testid="scheduleForm-workflowId"
       />
-
-      <v-chip
-        v-if="!workflowSchedulesAvailable"
-        color="hsl(348deg, 86%, 61%)"
-        variant="flat"
-        size="small"
-        label
-        class="text-white ScheduleForm__upgrade"
-        style="position: absolute; top: 8px; right: 8px"
-        @click="upgradeToPro('workflow_schedules_management')"
-        data-testid="scheduleForm-upgrade"
-      >
-        Upgrade to PRO
-      </v-chip>
     </div>
 
     <v-autocomplete

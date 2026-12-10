@@ -2,7 +2,6 @@ import './setup';
 import { expect } from 'chai';
 import { mount } from '@vue/test-utils';
 import ScheduleForm from '@/components/ScheduleForm.vue';
-import EventBus from '@/event-bus';
 import mockAxios from './helpers/axiosMock';
 
 async function flush() {
@@ -46,7 +45,7 @@ describe('ScheduleForm.vue', () => {
     http.restore();
   });
 
-  it('shows the target toggle only when the workflows feature is on', async () => {
+  it('shows the target toggle only when workflow schedules are available', async () => {
     http.respond((c) => respondTo(c.url));
 
     const without = mountForm({ itemId: 'new', features: {} });
@@ -54,7 +53,10 @@ describe('ScheduleForm.vue', () => {
     expect(without.find('.ScheduleForm__target').exists()).to.equal(false);
     expect(http.requests.map((r) => r.url)).to.not.include('/api/project/7/workflows');
 
-    const withWorkflows = mountForm({ itemId: 'new', features: { workflows: true } });
+    const withWorkflows = mountForm({
+      itemId: 'new',
+      features: { workflows: true, workflow_schedules_management: true },
+    });
     await flush();
     expect(withWorkflows.findAll('.ScheduleForm__target')).to.have.length(1);
     expect(http.requests.map((r) => r.url)).to.include('/api/project/7/workflows');
@@ -160,29 +162,13 @@ describe('ScheduleForm.vue', () => {
     expect(post.data.cron_format).to.equal('0 0 * * *');
   });
 
-  it('disables the workflow select with an upgrade chip without the Pro feature', async () => {
+  it('hides the workflow target toggle and upgrade chip without the Pro feature', async () => {
     http.respond((c) => respondTo(c.url));
     const wrapper = mountForm({ itemId: 'new', features: { workflows: true } });
     await flush();
 
-    wrapper.vm.setTarget('workflow');
-    await flush();
-
-    expect(wrapper.find('.ScheduleForm__target').exists()).to.equal(true, 'the toggle stays');
-    expect(wrapper.find('.ScheduleForm__workflow').classes()).to.include('v-input--disabled');
-    const chip = wrapper.find('.ScheduleForm__upgrade');
-    expect(wrapper.findAll('.ScheduleForm__upgrade')).to.have.length(1);
-    expect(chip.text()).to.equal('Upgrade to PRO');
-
-    const events = [];
-    const listener = (e) => events.push(e);
-    EventBus.$on('i-subscription', listener);
-    try {
-      await chip.trigger('click');
-    } finally {
-      EventBus.$off('i-subscription', listener);
-    }
-    expect(events).to.deep.equal([{ feature: 'workflow_schedules_management' }]);
+    expect(wrapper.find('.ScheduleForm__target').exists()).to.equal(false);
+    expect(wrapper.find('.ScheduleForm__upgrade').exists()).to.equal(false);
   });
 
   it('shows the workflow select without the chip when the Pro feature is on', async () => {

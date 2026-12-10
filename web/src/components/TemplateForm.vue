@@ -426,7 +426,7 @@
             data-testid="templateForm-runnerTag"
           ></v-autocomplete>
 
-          <div style="position: relative">
+          <div v-if="isExecutorImageAvailable" style="position: relative">
             <v-text-field
               v-model="item.executor_image"
               :label="$t('executor_image')"
@@ -436,23 +436,9 @@
               density="compact"
               clearable
               class="mb-4"
-              :disabled="formSaving || !isExecutorImageAvailable"
+              :disabled="formSaving"
               data-testid="templateForm-executorImage"
             ></v-text-field>
-
-            <v-chip
-              v-if="!isExecutorImageAvailable"
-              color="hsl(348deg, 86%, 61%)"
-              variant="flat"
-              class="text-white TemplateForm__smallChip"
-              size="small"
-              label
-              style="position: absolute; top: -10px; right: 15px"
-              @click="upgradeToPro('docker_executor')"
-              data-testid="templateForm-executorImageUpgrade"
-            >
-              Upgrade to PRO
-            </v-chip>
           </div>
 
           <SurveyVars :vars="surveyVars" @change="setSurveyVars" />
@@ -1498,7 +1484,9 @@ export default {
         this.runnerTags,
       ] = await Promise.all([
         this.canRead ? this.loadProjectResources('repositories') : [],
-        this.canRead ? this.loadProjectEndpoint(`/inventory?app=${this.app}&template_id=${this.itemId}`) : [],
+        this.isNew || !this.canRead
+          ? []
+          : this.loadProjectEndpoint(`/inventory?app=${this.app}&template_id=${this.itemId}`),
         this.canRead ? this.loadProjectEndpoint(`/inventory?app=${this.app}`) : [],
         this.isNew || !this.canRead ? [] : this.loadProjectEndpoint(`/templates/${this.itemId}/schedules`),
         // a template can be assigned to a Custom view only, so the rest is not loaded
@@ -1508,7 +1496,14 @@ export default {
         this.canRead ? this.loadProjectResources('runner_tags') : [],
       ]);
 
-      this.inventory = [...inventory1, ...inventory2];
+      const seenInventoryIds = new Set();
+      this.inventory = [...inventory1, ...inventory2].filter((inv) => {
+        if (seenInventoryIds.has(inv.id)) {
+          return false;
+        }
+        seenInventoryIds.add(inv.id);
+        return true;
+      });
 
       // A view of another type (the built-in "All") ignores the assignment, so a
       // stale one is dropped instead of showing as a bare id in the select.

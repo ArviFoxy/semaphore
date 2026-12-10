@@ -25,7 +25,7 @@
     ></v-text-field>
 
     <div
-      v-if="workflowsEnabled"
+      v-if="workflowsEnabled && workflowIntegrationsAvailable"
       class="d-flex justify-space-between align-center mb-2 IntegrationForm__target"
       data-testid="integrationForm-target"
     >
@@ -90,20 +90,6 @@
         :menu-props="{ maxHeight: 304, offset: 1 }"
         data-testid="integrationForm-workflowId"
       ></v-autocomplete>
-
-      <v-chip
-        v-if="!workflowIntegrationsAvailable"
-        color="hsl(348deg, 86%, 61%)"
-        variant="flat"
-        size="small"
-        label
-        class="IntegrationForm__upgrade"
-        style="position: absolute; top: 8px; right: 8px"
-        @click="upgradeToPro('workflow_integrations_management')"
-        data-testid="integrationForm-upgrade"
-      >
-        Upgrade to PRO
-      </v-chip>
     </div>
 
     <v-autocomplete
