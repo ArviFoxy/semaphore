@@ -6,6 +6,8 @@
       test-id="taskParams-limit"
       data-testid="taskParams-limit"
       :vars="params.limit"
+      :suggestions="limitSuggestions"
+      :loading="suggestionsLoading"
       @change="setLimit"
       :title="$t('limit')"
       :arg-title="$t('limit')"
@@ -17,6 +19,8 @@
       test-id="taskParams-tags"
       data-testid="taskParams-tags"
       :vars="params.tags"
+      :suggestions="tagSuggestions"
+      :loading="suggestionsLoading"
       @change="setTags"
       :title="$t('tags')"
       :arg-title="$t('tags')"
@@ -28,6 +32,8 @@
       test-id="taskParams-skipTags"
       data-testid="taskParams-skipTags"
       :vars="params.skip_tags"
+      :suggestions="tagSuggestions"
+      :loading="suggestionsLoading"
       @change="setSkipTags"
       :title="$t('skipTags')"
       :arg-title="$t('tag')"
@@ -141,6 +147,9 @@ export default {
     modelValue: Object,
     app: String,
     templateParams: Object,
+    tagSuggestions: { type: Array, default: null },
+    limitSuggestions: { type: Array, default: null },
+    suggestionsLoading: { type: Boolean, default: false },
   },
 
   emits: ['update:modelValue'],

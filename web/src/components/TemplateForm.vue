@@ -631,6 +631,8 @@
           <ArgsPicker
             v-if="needField('limit')"
             :vars="item.task_params.limit"
+            :suggestions="canLoadAnsibleOptions ? ansibleLimitSuggestions : null"
+            :loading="ansibleOptionsLoading"
             @change="setLimit"
             :title="$t('limit')"
             :arg-title="$t('limit')"
@@ -642,6 +644,8 @@
           <ArgsPicker
             v-if="needField('tags')"
             :vars="item.task_params.tags"
+            :suggestions="canLoadAnsibleOptions ? ansibleTagSuggestions : null"
+            :loading="ansibleOptionsLoading"
             @change="setTags"
             :title="$t('tags')"
             :arg-title="$t('tag')"
@@ -653,6 +657,8 @@
           <ArgsPicker
             v-if="needField('skip_tags')"
             :vars="item.task_params.skip_tags"
+            :suggestions="canLoadAnsibleOptions ? ansibleTagSuggestions : null"
+            :loading="ansibleOptionsLoading"
             @change="setSkipTags"
             :title="$t('skipTags')"
             :arg-title="$t('tag')"
@@ -1016,6 +1022,7 @@ import AppsMixin from '@/components/AppsMixin';
 import RichEditor from '@/components/RichEditor.vue';
 import DropdownCard from '@/components/DropdownCard.vue';
 import CollapsibleSection from '@/components/CollapsibleSection.vue';
+import { fetchAnsibleOptions } from '@/lib/ansibleOptions';
 import SurveyVars from './SurveyVars';
 
 export default {
@@ -1097,6 +1104,11 @@ export default {
       playbookDir: '',
       playbooksLoading: false,
       playbooksAbort: null,
+      ansibleTagSuggestions: [],
+      ansibleLimitSuggestions: [],
+      ansibleOptionsLoading: false,
+      ansibleOptionsAbort: null,
+      ansibleOptionsTimer: null,
       setBranch: false,
     };
   },
@@ -1113,6 +1125,7 @@ export default {
         this.playbooks = null;
         this.loadPlaybooks();
       }
+      this.scheduleLoadAnsibleOptions(0);
     },
 
     // The dialog sets the app after it opens, so a loaded list can belong to the
@@ -1122,13 +1135,27 @@ export default {
         this.playbooks = null;
         this.loadPlaybooks();
       }
+      this.scheduleLoadAnsibleOptions(0);
     },
 
     async repositoryId() {
       this.branches = null;
       this.playbooks = null;
+      this.scheduleLoadAnsibleOptions(0);
 
       await Promise.all([this.loadBranches()]);
+    },
+
+    'item.playbook': function onPlaybookChange() {
+      this.scheduleLoadAnsibleOptions(300);
+    },
+
+    'item.inventory_id': function onInventoryChange() {
+      this.scheduleLoadAnsibleOptions(0);
+    },
+
+    'item.working_directory': function onWorkingDirChange() {
+      this.scheduleLoadAnsibleOptions(300);
     },
 
     isMonorepo(val) {
@@ -1160,7 +1187,15 @@ export default {
     await Promise.all([this.loadBranches()]);
   },
 
+  beforeUnmount() {
+    this.cancelPlaybookLoading();
+    this.cancelAnsibleOptions();
+  },
+
   computed: {
+    canLoadAnsibleOptions() {
+      return this.app === 'ansible' && this.canRead;
+    },
     // A vault picks a project key, so the block needs read like the other selectors.
     hasVaults() {
       return this.canRead && this.needField('vault');
@@ -1351,6 +1386,78 @@ export default {
       if (this.playbooksAbort) {
         this.playbooksAbort.abort();
         this.playbooksAbort = null;
+      }
+    },
+
+    cancelAnsibleOptions() {
+      if (this.ansibleOptionsTimer) {
+        clearTimeout(this.ansibleOptionsTimer);
+        this.ansibleOptionsTimer = null;
+      }
+      if (this.ansibleOptionsAbort) {
+        this.ansibleOptionsAbort.abort();
+        this.ansibleOptionsAbort = null;
+      }
+    },
+
+    scheduleLoadAnsibleOptions(delayMs = 0) {
+      this.cancelAnsibleOptions();
+      if (!this.canLoadAnsibleOptions || !this.repositoryId || !this.item?.playbook) {
+        this.ansibleTagSuggestions = [];
+        this.ansibleLimitSuggestions = [];
+        this.ansibleOptionsLoading = false;
+        return;
+      }
+      if (delayMs > 0) {
+        this.ansibleOptionsTimer = setTimeout(() => {
+          this.ansibleOptionsTimer = null;
+          this.loadAnsibleOptions();
+        }, delayMs);
+      } else {
+        this.loadAnsibleOptions();
+      }
+    },
+
+    async loadAnsibleOptions() {
+      if (!this.canLoadAnsibleOptions || !this.repositoryId || !this.item?.playbook) {
+        this.cancelAnsibleOptions();
+        this.ansibleTagSuggestions = [];
+        this.ansibleLimitSuggestions = [];
+        this.ansibleOptionsLoading = false;
+        return;
+      }
+
+      if (this.ansibleOptionsAbort) {
+        this.ansibleOptionsAbort.abort();
+      }
+      const ctrl = new AbortController();
+      this.ansibleOptionsAbort = ctrl;
+      this.ansibleOptionsLoading = true;
+
+      try {
+        const { tags, limitSuggestions } = await fetchAnsibleOptions({
+          projectId: this.projectId,
+          repositoryId: this.repositoryId,
+          playbook: this.item.playbook,
+          branch: this.item.git_branch,
+          inventoryId: this.item.inventory_id,
+          workingDirectory: this.item.working_directory,
+          signal: ctrl.signal,
+        });
+        if (this.ansibleOptionsAbort === ctrl) {
+          this.ansibleTagSuggestions = tags;
+          this.ansibleLimitSuggestions = limitSuggestions;
+        }
+      } catch (e) {
+        if (this.ansibleOptionsAbort === ctrl) {
+          this.ansibleTagSuggestions = [];
+          this.ansibleLimitSuggestions = [];
+        }
+      } finally {
+        if (this.ansibleOptionsAbort === ctrl || this.ansibleOptionsAbort == null) {
+          this.ansibleOptionsAbort = null;
+          this.ansibleOptionsLoading = false;
+        }
       }
     },
 
@@ -1628,6 +1735,9 @@ export default {
         this.item.type = Object.keys(TEMPLATE_TYPE_ICONS)[0];
       }
       this.itemTypeIndex = Math.max(typeIndex, 0);
+      if (typeof this.scheduleLoadAnsibleOptions === 'function') {
+        this.scheduleLoadAnsibleOptions(0);
+      }
     },
 
     getItemsUrl() {

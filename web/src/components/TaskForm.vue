@@ -200,6 +200,9 @@
       v-model="item.params"
       :app="template.app"
       :template-params="template.task_params || {}"
+      :tag-suggestions="canLoadAnsibleOptions ? ansibleTagSuggestions : null"
+      :limit-suggestions="canLoadAnsibleOptions ? ansibleLimitSuggestions : null"
+      :suggestions-loading="ansibleOptionsLoading"
     />
 
     <TaskParamsTerraformForm
@@ -239,6 +242,7 @@ import TaskParamsAnsibleForm from '@/components/TaskParamsAnsibleForm.vue';
 import TaskParamsTerraformForm from '@/components/TaskParamsTerraformForm.vue';
 import TaskParamsAgentForm from '@/components/TaskParamsAgentForm.vue';
 import { AGENT_APPS } from '@/lib/constants';
+import { fetchAnsibleOptions } from '@/lib/ansibleOptions';
 
 export default {
   mixins: [ItemFormBase, AppFieldsMixin],
@@ -273,10 +277,26 @@ export default {
       },
       inventory: null,
       repository: null,
+      ansibleTagSuggestions: [],
+      ansibleLimitSuggestions: [],
+      ansibleOptionsLoading: false,
+      ansibleOptionsAbort: null,
     };
   },
 
   computed: {
+    canLoadAnsibleOptions() {
+      const tp = this.template?.task_params || {};
+      return this.canRead
+        && this.template?.app === 'ansible'
+        && !!this.template?.repository_id
+        && !!this.template?.playbook
+        && Boolean(
+          tp.allow_override_tags
+          || tp.allow_override_skip_tags
+          || tp.allow_override_limit,
+        );
+    },
     needInventory() {
       return this.canRead && this.needField('inventory') && this.template.task_params?.allow_override_inventory;
     },
@@ -359,13 +379,72 @@ export default {
         this.commit_hash = null;
       }
     },
+
+    git_branch() {
+      this.loadAnsibleOptions();
+    },
+
+    inventory_id() {
+      this.loadAnsibleOptions();
+    },
   },
 
   created() {
     this.refreshItem();
   },
 
+  beforeUnmount() {
+    this.cancelAnsibleOptions();
+  },
+
   methods: {
+    cancelAnsibleOptions() {
+      if (this.ansibleOptionsAbort) {
+        this.ansibleOptionsAbort.abort();
+        this.ansibleOptionsAbort = null;
+      }
+    },
+
+    async loadAnsibleOptions() {
+      if (!this.canLoadAnsibleOptions) {
+        this.cancelAnsibleOptions();
+        this.ansibleTagSuggestions = [];
+        this.ansibleLimitSuggestions = [];
+        this.ansibleOptionsLoading = false;
+        return;
+      }
+
+      this.cancelAnsibleOptions();
+      const ctrl = new AbortController();
+      this.ansibleOptionsAbort = ctrl;
+      this.ansibleOptionsLoading = true;
+
+      try {
+        const { tags, limitSuggestions } = await fetchAnsibleOptions({
+          projectId: this.projectId,
+          repositoryId: this.template.repository_id,
+          playbook: this.template.playbook,
+          branch: this.git_branch,
+          inventoryId: this.inventory_id,
+          workingDirectory: this.template.working_directory,
+          signal: ctrl.signal,
+        });
+        if (this.ansibleOptionsAbort === ctrl) {
+          this.ansibleTagSuggestions = tags;
+          this.ansibleLimitSuggestions = limitSuggestions;
+        }
+      } catch (e) {
+        if (this.ansibleOptionsAbort === ctrl) {
+          this.ansibleTagSuggestions = [];
+          this.ansibleLimitSuggestions = [];
+        }
+      } finally {
+        if (this.ansibleOptionsAbort === ctrl || this.ansibleOptionsAbort == null) {
+          this.ansibleOptionsAbort = null;
+          this.ansibleOptionsLoading = false;
+        }
+      }
+    },
 
     setArgs(args) {
       this.item.arguments = JSON.stringify(args || []);
@@ -507,6 +586,7 @@ export default {
       };
 
       this.normalizeSelectValues();
+      this.loadAnsibleOptions();
     },
 
     getInventoryUrl() {

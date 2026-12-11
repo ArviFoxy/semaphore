@@ -45,4 +45,37 @@ describe('ArgsPicker.vue', () => {
     expect(wrapper.emitted().change[0][0]).to.deep.equal(['--check']);
     expect(wrapper.vm.editDialog).to.equal(false);
   });
+
+  it('renders combobox autocomplete when suggestions are provided and normalizes values', async () => {
+    const wrapper = shallowMount(ArgsPicker, {
+      props: {
+        vars: ['sshd'],
+        suggestions: ['cert_broker', 'pve_firewall', 'sshd'],
+        loading: false,
+        title: 'Tags',
+        testId: 'taskParams-tags',
+      },
+      global: {
+        renderStubDefaultSlot: true,
+        mocks: { $t: (k) => k },
+      },
+    });
+
+    const combo = wrapper.findComponent({ name: 'VCombobox' });
+    expect(combo.exists()).to.equal(true);
+    expect(combo.props('items')).to.deep.equal(['cert_broker', 'pve_firewall', 'sshd']);
+
+    combo.vm.$emit('update:modelValue', ['sshd', ' cert_broker , pve_firewall ', 'sshd', '   ']);
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.emitted().change[0][0]).to.deep.equal(['sshd', 'cert_broker', 'pve_firewall']);
+
+    // Typing a custom value and blurring without pressing Enter still commits it.
+    wrapper.vm.comboSearch = 'raspi_apt';
+    combo.vm.$emit('blur');
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.emitted().change[1][0]).to.deep.equal(['sshd', 'raspi_apt']);
+    expect(wrapper.vm.comboSearch).to.equal('');
+  });
 });

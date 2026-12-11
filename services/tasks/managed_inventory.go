@@ -28,6 +28,11 @@ func variableNode(text string) (*yaml.Node, error) {
 	return &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}, nil
 }
 
+// BuildManagedInventory renders the inventory and source variables, enabled hosts and groups as a static YAML inventory.
+func BuildManagedInventory(variables string, sourceVariables []string, hosts []db.InventoryHost, groups []db.InventoryGroup, members []db.InventoryGroupHost) (string, error) {
+	return buildManagedInventory(variables, sourceVariables, hosts, groups, members)
+}
+
 // buildManagedInventory renders the inventory and source variables, enabled hosts and groups as a static YAML inventory
 func buildManagedInventory(variables string, sourceVariables []string, hosts []db.InventoryHost, groups []db.InventoryGroup, members []db.InventoryGroupHost) (string, error) {
 	inventoryVars, err := variableNode(variables)

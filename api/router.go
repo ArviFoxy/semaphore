@@ -487,6 +487,7 @@ func Route(
 	projectRepoManagement.HandleFunc("/{repository_id}", projects.RemoveRepository).Methods("DELETE")
 	projectRepoManagement.HandleFunc("/{repository_id}/branches", repositoryController.GetRepositoryBranches).Methods("GET", "HEAD")
 	projectRepoManagement.HandleFunc("/{repository_id}/playbooks", repositoryController.GetRepositoryPlaybooks).Methods("GET", "HEAD")
+	projectRepoManagement.HandleFunc("/{repository_id}/ansible_options", repositoryController.GetRepositoryAnsibleOptions).Methods("GET", "HEAD")
 
 	projectHostConfigManagement := projectUserAPI.PathPrefix("/host_configs").Subrouter()
 	projectHostConfigManagement.Use(projects.HostConfigMiddleware)

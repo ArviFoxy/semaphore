@@ -60,6 +60,9 @@ type RepositoryController struct {
 	// The checkout lives on the local disk, so a per-process lock is enough
 	// in HA mode: every node browses its own copy.
 	browseLocks sync.Map
+
+	ansibleOptionsCacheMu sync.RWMutex
+	ansibleOptionsCache   map[string]ansibleOptionsCacheEntry
 }
 
 // lockBrowseDir takes the lock of a scratch checkout and returns the function
@@ -134,6 +137,70 @@ func (c *RepositoryController) GetRepositoryBranches(w http.ResponseWriter, r *h
 	helpers.WriteJSON(w, http.StatusOK, branches)
 }
 
+func (c *RepositoryController) prepareBrowseCheckout(
+	w http.ResponseWriter,
+	r *http.Request,
+	repo db.Repository,
+	branch string,
+) (rootDir string, dirName string, release func(), ok bool) {
+	if repo.GetType() == db.RepositoryLocal || repo.GetType() == db.RepositoryFile {
+		// A local repository is read from disk; its key is never used, so a key
+		// that cannot be decrypted must not stop the listing.
+		return repo.GetFullPath(0), "", func() {}, true
+	}
+
+	if !c.decryptKey(w, &repo) {
+		return "", "", nil, false
+	}
+
+	if branch == "" {
+		branch = repo.GitBranch
+	}
+
+	if err := git.ValidateGitBranch(branch, "repository"); err != nil {
+		helpers.WriteError(w, err)
+		return "", "", nil, false
+	}
+
+	repoCopy := repo
+	repoCopy.GitBranch = branch
+	// Clone() does a single-branch clone (git clone --branch <branch>), so a
+	// scratch checkout can only ever serve the branch it was first cloned
+	// with. Key the scratch dir by branch (hashed, since branch names can
+	// contain slashes) so each branch gets its own cached checkout instead
+	// of failing to check out a branch that was never fetched.
+	branchHash := sha1.Sum([]byte(branch))
+	hostConfigs, hcErr := c.hostConfigs(r, repo)
+	if hcErr != nil {
+		helpers.WriteError(w, hcErr)
+		return "", "", nil, false
+	}
+
+	tmpDirName := fmt.Sprintf("repository_%d_browse_%x", repo.ID, branchHash[:4])
+	gitRepo := db_lib.GitRepository{
+		Repository:   repoCopy,
+		TmpDirName:   tmpDirName,
+		Client:       db_lib.CreateDefaultGitClient(c.keyInstaller),
+		Logger:       task_logger.DebugLogger{Prefix: fmt.Sprintf("repository_%d_browse", repo.ID)},
+		HostConfigs:  hostConfigs,
+		ShallowClone: true,
+	}
+
+	unlock := c.lockBrowseDir(gitRepo.TmpDirName)
+	cleanup := func() {
+		unlock()
+		hostConfigs.Destroy()
+	}
+
+	if err := gitRepo.CloneOrPull(); err != nil {
+		cleanup()
+		helpers.WriteError(w, err)
+		return "", "", nil, false
+	}
+
+	return gitRepo.GetFullPath(), tmpDirName, cleanup, true
+}
+
 // GetRepositoryPlaybooks returns the list of playbook (.yml/.yaml) file paths,
 // relative to the repository root, found in the repository. For git/ssh/https
 // repositories it checks out the requested branch (defaulting to the
@@ -141,61 +208,11 @@ func (c *RepositoryController) GetRepositoryBranches(w http.ResponseWriter, r *h
 func (c *RepositoryController) GetRepositoryPlaybooks(w http.ResponseWriter, r *http.Request) {
 	repo := helpers.GetFromContext(r, "repository").(db.Repository)
 
-	var rootDir string
-
-	if repo.GetType() == db.RepositoryLocal || repo.GetType() == db.RepositoryFile {
-		// A local repository is read from disk; its key is never used, so a key
-		// that cannot be decrypted must not stop the listing.
-		rootDir = repo.GetFullPath(0)
-	} else {
-		if !c.decryptKey(w, &repo) {
-			return
-		}
-
-		branch := r.URL.Query().Get("branch")
-		if branch == "" {
-			branch = repo.GitBranch
-		}
-
-		if err := git.ValidateGitBranch(branch, "repository"); err != nil {
-			helpers.WriteError(w, err)
-			return
-		}
-
-		repoCopy := repo
-		repoCopy.GitBranch = branch
-		// Clone() does a single-branch clone (git clone --branch <branch>), so a
-		// scratch checkout can only ever serve the branch it was first cloned
-		// with. Key the scratch dir by branch (hashed, since branch names can
-		// contain slashes) so each branch gets its own cached checkout instead
-		// of failing to check out a branch that was never fetched.
-		branchHash := sha1.Sum([]byte(branch))
-		hostConfigs, hcErr := c.hostConfigs(r, repo)
-		if hcErr != nil {
-			helpers.WriteError(w, hcErr)
-			return
-		}
-		defer hostConfigs.Destroy()
-
-		git := db_lib.GitRepository{
-			Repository:   repoCopy,
-			TmpDirName:   fmt.Sprintf("repository_%d_browse_%x", repo.ID, branchHash[:4]),
-			Client:       db_lib.CreateDefaultGitClient(c.keyInstaller),
-			Logger:       task_logger.DebugLogger{Prefix: fmt.Sprintf("repository_%d_browse", repo.ID)},
-			HostConfigs:  hostConfigs,
-			ShallowClone: true,
-		}
-
-		unlock := c.lockBrowseDir(git.TmpDirName)
-		defer unlock()
-
-		if err := git.CloneOrPull(); err != nil {
-			helpers.WriteError(w, err)
-			return
-		}
-
-		rootDir = git.GetFullPath()
+	rootDir, _, release, ok := c.prepareBrowseCheckout(w, r, repo, r.URL.Query().Get("branch"))
+	if !ok {
+		return
 	}
+	defer release()
 
 	// From the template being edited, not the repository: one repository serves
 	// templates of different apps.

@@ -1,5 +1,26 @@
 <template>
-  <div class="pb-6" style="margin-top: -10px;" :data-testid="testId">
+  <div v-if="suggestions != null" class="pb-2" :data-testid="testId">
+    <v-combobox
+      :model-value="vars || []"
+      v-model:search="comboSearch"
+      @update:model-value="onComboChange"
+      @blur="commitPendingSearch"
+      :items="suggestions"
+      :label="title || $t('Args')"
+      :placeholder="addArgTitle || $t('addArg')"
+      :loading="loading"
+      multiple
+      chips
+      closable-chips
+      hide-selected
+      clearable
+      variant="outlined"
+      density="compact"
+      hide-details
+      :data-testid="`${testId}-combobox`"
+    />
+  </div>
+  <div v-else class="pb-6" style="margin-top: -10px;" :data-testid="testId">
     <v-dialog
       v-model="editDialog"
       :scrim="false"
@@ -151,6 +172,11 @@ export default {
     argTitle: String,
     // Builds data-testid of the picker and its parts only, no behaviour.
     testId: { type: String, default: 'argsPicker' },
+    // When provided (an array, even empty while loading), switches the picker
+    // to an inline multi-select combobox with autocomplete suggestions while
+    // still accepting arbitrary custom entries.
+    suggestions: { type: Array, default: null },
+    loading: { type: Boolean, default: false },
   },
   emits: ['change'],
   watch: {
@@ -172,9 +198,41 @@ export default {
       editedVarIndex: null,
       modifiedVars: null,
       formError: null,
+      comboSearch: '',
     };
   },
   methods: {
+    normalizeComboValues(values) {
+      const seen = new Set();
+      const out = [];
+      (Array.isArray(values) ? values : []).forEach((raw) => {
+        String(raw == null ? '' : raw)
+          .split(',')
+          .forEach((part) => {
+            const trimmed = part.trim();
+            if (trimmed && !seen.has(trimmed)) {
+              seen.add(trimmed);
+              out.push(trimmed);
+            }
+          });
+      });
+      return out;
+    },
+
+    onComboChange(values) {
+      this.comboSearch = '';
+      this.$emit('change', this.normalizeComboValues(values));
+    },
+
+    commitPendingSearch() {
+      const pending = (this.comboSearch || '').trim();
+      if (!pending) {
+        return;
+      }
+      const next = this.normalizeComboValues([...(this.vars || []), pending]);
+      this.comboSearch = '';
+      this.$emit('change', next);
+    },
     fillModifiedVars() {
       this.modifiedVars = (this.vars || []).map((v) => ({ name: v }));
     },
