@@ -1233,8 +1233,14 @@ func (t *LocalExecutor) Prepare(username string, incomingVersion *string, alias 
 	switch t.Template.App {
 	case db.AppAnsible:
 		// Semaphore vars / task details were already passed
-		// as 'extra vars' in JSON format
-		break
+		// as 'extra vars' in JSON format. Enforce the resolved host-key policy
+		// after user environment variables (and after Galaxy install) so only
+		// templates with SkipHostKeyChecking enabled relax inventory SSH.
+		if t.skipHostKeyChecking() {
+			environmentVariables = append(environmentVariables, "ANSIBLE_HOST_KEY_CHECKING=False")
+		} else if util.Config != nil && util.Config.AnsibleHostKeyChecking() {
+			environmentVariables = append(environmentVariables, "ANSIBLE_HOST_KEY_CHECKING=True")
+		}
 	case db.AppTerraform, db.AppTofu, db.AppTerragrunt:
 		break
 	default:

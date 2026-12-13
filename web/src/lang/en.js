@@ -622,6 +622,9 @@ export default {
   addLimit: 'Add limit',
   allowDebug: 'Debug',
   skipGalaxyInstall: 'Skip Galaxy install',
+  skipHostKeyChecking: 'Skip SSH host key checking',
+  skipHostKeyCheckingHint: 'Disable SSH host-key verification for inventory hosts on this template '
+    + '(for initial host bootstrap). Git clones keep the global SSH host-key policy.',
   galaxy: 'Galaxy',
   galaxyInstallOptions: 'Galaxy install options',
   prompts: 'Prompts',

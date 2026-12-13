@@ -48,6 +48,28 @@ func TestAnsiblePlaybookMakeCmd_HostKeyChecking(t *testing.T) {
 	}
 }
 
+func TestAnsiblePlaybookMakeCmd_HostKeyCheckingOverride(t *testing.T) {
+	prev := util.Config
+	util.Config = &util.ConfigType{
+		TmpPath: t.TempDir(),
+		Ssh: &util.SshConfig{
+			StrictHostKeyChecking: util.SshStrictHostKeyCheckingYes,
+		},
+	}
+	t.Cleanup(func() { util.Config = prev })
+
+	pb := AnsiblePlaybook{
+		Repository: db.Repository{GitURL: t.TempDir()},
+		Logger:     task_logger.NopLogger{},
+	}
+	cmd, err := pb.makeCmd("ansible-playbook", []string{"bootstrap.yml"}, []string{"ANSIBLE_HOST_KEY_CHECKING=False"})
+	require.NoError(t, err)
+
+	env := cmd.Environ()
+	assert.Contains(t, env, "ANSIBLE_HOST_KEY_CHECKING=False")
+	assert.NotContains(t, env, "ANSIBLE_HOST_KEY_CHECKING=True")
+}
+
 func TestAnsiblePlaybookRunPlaybook_VaultEnvHelperOverridesConfig(t *testing.T) {
 	if _, err := exec.LookPath("ansible-playbook"); err != nil {
 		t.Skip("ansible-playbook not installed")

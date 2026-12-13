@@ -280,6 +280,11 @@ type AnsibleTemplateParams struct {
 	// for tasks launched from this template.
 	HideDiff bool `json:"hide_diff"`
 
+	// SkipHostKeyChecking disables SSH host-key verification for inventory
+	// connections on this template (for example, onboarding a new host before
+	// its SSH host certificate is signed). Git clones keep the global ssh policy.
+	SkipHostKeyChecking bool `json:"skip_host_key_checking"`
+
 	// GalaxyRoleArgs and GalaxyCollectionArgs are appended to the
 	// `ansible-galaxy role install` and `ansible-galaxy collection install`
 	// commands. They are separate because the two subcommands accept different

@@ -282,6 +282,10 @@ func (t *LocalExecutor) formatCertBrokerReason() string {
 		parts = append(parts, "[check]")
 	}
 
+	if tplParams.SkipHostKeyChecking {
+		parts = append(parts, "[no-host-key-check]")
+	}
+
 	tags := tplParams.Tags
 	if tplParams.AllowOverrideTags && taskParams.Tags != nil {
 		tags = taskParams.Tags
@@ -305,10 +309,24 @@ func (t *LocalExecutor) formatCertBrokerReason() string {
 	return certbroker.SanitizeReason(strings.Join(parts, " "))
 }
 
+func (t *LocalExecutor) skipHostKeyChecking() bool {
+	if t.Template.App != db.AppAnsible {
+		return false
+	}
+	var tplParams db.AnsibleTemplateParams
+	_ = t.Template.FillParams(&tplParams)
+	return tplParams.SkipHostKeyChecking
+}
+
 // ansibleHostKeyCheckingArgs builds OpenSSH -o options matching util.Config.Ssh
 // so Ansible's ssh honors strict_host_key_checking and known_hosts_file instead
 // of falling back to interactive StrictHostKeyChecking=ask on /dev/tty.
+// When the Ansible template enables SkipHostKeyChecking, inventory SSH accepts
+// unverified host keys non-interactively while git clones keep the global policy.
 func (t *LocalExecutor) ansibleHostKeyCheckingArgs() string {
+	if t.skipHostKeyChecking() {
+		return "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+	}
 	if util.Config == nil || util.Config.Ssh == nil {
 		return ""
 	}

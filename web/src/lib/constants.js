@@ -291,6 +291,9 @@ export const ANSIBLE_FIELDS = {
   hide_diff: {
     label: 'diff',
   },
+  skip_host_key_checking: {
+    label: 'skipHostKeyChecking',
+  },
 };
 
 export const TERRAFORM_FIELDS = {

@@ -675,6 +675,16 @@
           ></TemplateVaults>
 
           <v-checkbox
+            class="mt-0 mb-2"
+            :label="$t('skipHostKeyChecking')"
+            :hint="$t('skipHostKeyCheckingHint')"
+            persistent-hint
+            v-model="item.task_params.skip_host_key_checking"
+            v-if="needField('skip_host_key_checking')"
+            data-testid="templateForm-skipHostKeyChecking"
+          />
+
+          <v-checkbox
             class="mt-0"
             :label="$t('auto_approve')"
             v-model="item.task_params.auto_approve"
@@ -1691,6 +1701,11 @@ export default {
             this.item.task_params[key] = galaxyDefaults[key];
           }
         });
+      }
+
+      if (this.needField('skip_host_key_checking')
+        && this.item.task_params.skip_host_key_checking === undefined) {
+        this.item.task_params.skip_host_key_checking = false;
       }
 
       // The API omits executor_image when it is not set; declare it explicitly so

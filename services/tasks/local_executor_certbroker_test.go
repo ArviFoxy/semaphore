@@ -268,6 +268,7 @@ func TestLocalExecutor_CertBroker_VaultEnv_HostKeyArgs_And_Order(t *testing.T) {
 	assert.Contains(t, *seenReason, "tags=web")
 	assert.Contains(t, *seenReason, "limit=app-01.example.test")
 	assert.Contains(t, *seenReason, "msg=rolling deploy")
+	assert.NotContains(t, *seenReason, "[no-host-key-check]")
 
 	// Inspect prepared environment variables.
 	envMap := map[string]string{}
@@ -284,6 +285,7 @@ func TestLocalExecutor_CertBroker_VaultEnv_HostKeyArgs_And_Order(t *testing.T) {
 	require.NotEmpty(t, vaultHelper)
 	assert.Equal(t, "%(directory)s/%%C", envMap["ANSIBLE_SSH_CONTROL_PATH"])
 	assert.Equal(t, "ephemeral-vault-secret", envMap["SEMAPHORE_VAULT_PASSWORD"])
+	assert.Equal(t, "True", envMap["ANSIBLE_HOST_KEY_CHECKING"])
 
 	// Helper script must NOT contain the passphrase on disk, and executing it prints the env var.
 	scriptBytes, err := os.ReadFile(vaultHelper)
@@ -328,6 +330,148 @@ func TestLocalExecutor_CertBroker_VaultEnv_HostKeyArgs_And_Order(t *testing.T) {
 	assert.True(t, os.IsNotExist(err))
 	_, err = os.Stat(cpDir)
 	assert.True(t, os.IsNotExist(err))
+}
+
+func TestLocalExecutor_CertBroker_SkipHostKeyChecking(t *testing.T) {
+	setupExecutorConfig(t)
+	srv, caFile, tokenFile, seenReason, _ := startMockBrokerTLS(t, true, "")
+
+	util.Config.CertBroker = &util.CertBrokerConfig{
+		Enabled:         true,
+		URL:             srv.URL,
+		User:            "ansible",
+		TokenFile:       tokenFile,
+		CACertFile:      caFile,
+		PollIntervalSec: 1,
+	}
+	util.Config.Ssh = &util.SshConfig{
+		StrictHostKeyChecking: util.SshStrictHostKeyCheckingYes,
+		KnownHostsFile:        "/etc/ssh/ssh_known_hosts",
+	}
+
+	repoDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, "bootstrap.yml"), []byte("---\n"), 0o644))
+
+	noneKeyID := 99
+
+	t.Run("relaxes inventory SSH only when template opts in", func(t *testing.T) {
+		app := &captureApp{}
+		client, err := certbroker.NewClient(certbroker.Config{
+			URL:          srv.URL,
+			User:         "ansible",
+			TokenFile:    tokenFile,
+			CACertFile:   caFile,
+			PollInterval: 10 * time.Millisecond,
+		})
+		require.NoError(t, err)
+
+		executor := &LocalExecutor{
+			Task: db.Task{ID: 44, ProjectID: 1, TemplateID: 6},
+			Template: db.Template{
+				ID:        6,
+				ProjectID: 1,
+				Name:      "Bootstrap",
+				App:       db.AppAnsible,
+				Playbook:  "bootstrap.yml",
+				TaskParams: db.MapStringAnyField{
+					"skip_host_key_checking": true,
+				},
+			},
+			Inventory: db.Inventory{
+				ID:        2,
+				ProjectID: 1,
+				Name:      "fleet",
+				Type:      db.InventoryStatic,
+				Inventory: "localhost ansible_connection=local\n",
+				SSHKeyID:  &noneKeyID,
+				SSHKey:    db.AccessKey{ID: noneKeyID, Type: db.AccessKeyNone},
+			},
+			Repository:       db.Repository{ID: 3, GitURL: repoDir, GitBranch: "main"},
+			App:              app,
+			KeyInstaller:     pkgssh.KeyInstaller{},
+			Logger:           task_logger.NopLogger{},
+			RepoLock:         &KeyLock{},
+			certBrokerClient: client,
+		}
+		t.Cleanup(executor.Cleanup)
+
+		require.NoError(t, executor.Prepare("alice", nil, ""))
+
+		assert.Contains(t, *seenReason, "[no-host-key-check]")
+		assert.NotContains(t, app.installEnv, "ANSIBLE_HOST_KEY_CHECKING=False",
+			"Galaxy install must not receive ANSIBLE_HOST_KEY_CHECKING=False")
+
+		envMap := map[string]string{}
+		for _, e := range executor.preparedEnv {
+			if k, v, ok := strings.Cut(e, "="); ok {
+				envMap[k] = v
+			}
+		}
+		assert.Equal(t, "False", envMap["ANSIBLE_HOST_KEY_CHECKING"])
+
+		args := executor.preparedArgsMap["default"]
+		assert.Contains(t, args, "--ssh-common-args")
+		assert.Contains(t, args, "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null")
+		for _, a := range args {
+			assert.NotContains(t, a, "StrictHostKeyChecking=yes")
+		}
+	})
+
+	t.Run("variable group cannot disable strict host-key checking when template does not opt in", func(t *testing.T) {
+		app := &captureApp{}
+		client, err := certbroker.NewClient(certbroker.Config{
+			URL:          srv.URL,
+			User:         "ansible",
+			TokenFile:    tokenFile,
+			CACertFile:   caFile,
+			PollInterval: 10 * time.Millisecond,
+		})
+		require.NoError(t, err)
+
+		envJSON := `{"ANSIBLE_HOST_KEY_CHECKING":"False"}`
+		executor := &LocalExecutor{
+			Task: db.Task{ID: 45, ProjectID: 1, TemplateID: 7},
+			Template: db.Template{
+				ID:        7,
+				ProjectID: 1,
+				Name:      "Site",
+				App:       db.AppAnsible,
+				Playbook:  "bootstrap.yml",
+			},
+			Environment: db.Environment{
+				ID:  1,
+				ENV: &envJSON,
+			},
+			Inventory: db.Inventory{
+				ID:        2,
+				ProjectID: 1,
+				Name:      "fleet",
+				Type:      db.InventoryStatic,
+				Inventory: "localhost ansible_connection=local\n",
+				SSHKeyID:  &noneKeyID,
+				SSHKey:    db.AccessKey{ID: noneKeyID, Type: db.AccessKeyNone},
+			},
+			Repository:       db.Repository{ID: 3, GitURL: repoDir, GitBranch: "main"},
+			App:              app,
+			KeyInstaller:     pkgssh.KeyInstaller{},
+			Logger:           task_logger.NopLogger{},
+			RepoLock:         &KeyLock{},
+			certBrokerClient: client,
+		}
+		t.Cleanup(executor.Cleanup)
+
+		require.NoError(t, executor.Prepare("alice", nil, ""))
+
+		assert.NotContains(t, *seenReason, "[no-host-key-check]")
+		var lastHostKeyVal string
+		for _, e := range executor.preparedEnv {
+			if v, ok := strings.CutPrefix(e, "ANSIBLE_HOST_KEY_CHECKING="); ok {
+				lastHostKeyVal = v
+			}
+		}
+		assert.Equal(t, "True", lastHostKeyVal)
+		assert.Contains(t, executor.preparedArgsMap["default"], "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/ssh/ssh_known_hosts")
+	})
 }
 
 func TestLocalExecutor_CertBroker_CanceledViaKill(t *testing.T) {
